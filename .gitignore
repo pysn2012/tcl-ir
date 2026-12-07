@@ -1,0 +1,9 @@
+# CI 生成的凭据文件，勿提交
+gree-ir/secrets.yaml
+secrets.yaml
+
+# AI 协作数据（WorkBuddy 工作日志），勿提交
+.workbuddy/
+
+# NVIDIA 软件误建的目录，勿提交
+NVIDIA Corporation/

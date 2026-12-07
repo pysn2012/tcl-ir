@@ -1,0 +1,72 @@
+# 在线编译 gree-ir 固件（TCL 空调插座 Gree 红外版）
+# WiFi 凭据从 GitHub Secrets 读取（WIFI_SSID / WIFI_PASSWORD），仓库内不保存任何密码
+name: build esphome gree-ir
+
+on:
+  workflow_dispatch:  # 手动触发
+
+jobs:
+  compile-esphome:
+    runs-on: ubuntu-latest
+    steps:
+      # 步骤1：拉取仓库代码
+      - name: 拉取仓库代码
+        uses: actions/checkout@v6
+
+      # 步骤2：配置 Python 环境
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+
+      # 步骤3：安装 ESPHome
+      - name: 安装 ESPHome
+        run: |
+          python -m pip install --upgrade pip
+          pip install esphome
+
+      # 步骤4：从 GitHub Secrets 生成 WiFi 凭据（secrets.yaml 不进仓库）
+      - name: Generate secrets.yaml from GitHub Secrets
+        env:
+          WIFI_SSID: ${{ secrets.WIFI_SSID }}
+          WIFI_PASSWORD: ${{ secrets.WIFI_PASSWORD }}
+        run: |
+          if [ -z "$WIFI_SSID" ]; then
+            echo "::error::GitHub Secret WIFI_SSID 未设置，请在仓库 Settings → Secrets and variables → Actions 中添加"
+            exit 1
+          fi
+          if [ -z "$WIFI_PASSWORD" ]; then
+            echo "::error::GitHub Secret WIFI_PASSWORD 未设置，请在仓库 Settings → Secrets and variables → Actions 中添加"
+            exit 1
+          fi
+          cat > gree-ir/secrets.yaml <<EOF
+          wifi_ssid: "${WIFI_SSID}"
+          wifi_password: "${WIFI_PASSWORD}"
+          EOF
+
+      # 步骤5：编译固件
+      - name: 编译固件
+        run: esphome compile gree-ir/main.yaml
+
+      # 步骤6：动态查找编译产物
+      - name: 动态查找 firmware.bin
+        id: find_fw
+        run: |
+          FACTORY=$(find . -path "*.esphome/build/*" -name "firmware.factory.bin" | head -n 1)
+          OTA=$(find . -path "*.esphome/build/*" -name "firmware.ota.bin" | head -n 1)
+          PLAIN=$(find . -path "*.esphome/build/*" -name "firmware.bin" | head -n 1)
+
+          echo "FACTORY=$FACTORY" >> $GITHUB_OUTPUT
+          echo "OTA=$OTA" >> $GITHUB_OUTPUT
+          echo "PLAIN=$PLAIN" >> $GITHUB_OUTPUT
+
+      # 步骤7：上传固件到 Artifacts
+      - name: 上传固件到 Artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: esphome-gree-ir-${{ github.sha }}
+          path: |
+            ${{ steps.find_fw.outputs.FACTORY }}
+            ${{ steps.find_fw.outputs.OTA }}
+            ${{ steps.find_fw.outputs.PLAIN }}
+            gree-ir/main.yaml
+          retention-days: 30
