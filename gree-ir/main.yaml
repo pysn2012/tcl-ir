@@ -41,13 +41,9 @@ ota:
         - lambda: "App.feed_wdt();delay(1);"
 
 api:                         # Home Assistant 原生集成，免密，自动发现所有实体
-  reboot_timeout: 15min
 
 web_server:
-  port: 80
-  version: 2                 # 网页控制台：浏览器访问设备 IP 查看/控制
-  js_include: "../www2.js"   # 复用原作者修复过的前端 JS
-  js_url: ""
+  local: true                # 官方前端内嵌固件(~13KB)，无外网也能开网页；port/version 用默认(80/2)
 
 logger:
   level: DEBUG
@@ -57,9 +53,6 @@ time:
   - platform: sntp
     id: ha_time
     timezone: Asia/Shanghai
-    servers:
-      - ntp.aliyun.com
-      - cn.pool.ntp.org
 
 #---------------- 红外收发 ----------------
 # TX=GPIO26(38kHz 反相)，RX=GPIO27(反相+上拉)，接线同原作者
@@ -69,6 +62,7 @@ remote_transmitter:
     number: GPIO26
     inverted: true
   carrier_duty_percent: 50%
+  non_blocking: false       # 保持与原作者相同的阻塞式发射，确保一帧红外完整发完
 
 remote_receiver:
   id: ir_rx
@@ -86,7 +80,7 @@ climate:
     name: "Gree AC"
     id: ac
     receiver_id: ir_rx       # 原装格力遥控器操作时，状态同步回 HA
-    # 如机型不匹配，实测后再加 model: 选择对应遥控型号
+    model: generic           # 必填。机型不匹配时依次试: yan/yaa/yac/yac1fb9/yb1fa/yx1ff/yag/yaw1f
 
 #---------------- HLW8012 功率计量 ----------------
 # SEL=GPIO23 / CF=GPIO15 / CF1=GPIO13（原作者参数原样保留）
