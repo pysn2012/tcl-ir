@@ -1,15 +1,21 @@
 #=============================================================
-# TCL 空调插座改造固件（Gree 红外版）
-# 基于原作者 pysn2012/tcl-ir 项目精简：
-#   - 删除 MQTT / 语音(SU-03T) / smartac 依赖，空调走 ESPHome 官方 gree 平台
-#   - 保留：WiFi、OTA、网页、RGB 状态灯、HLW8012 功率计量
-#   - 新增：api(Home Assistant 原生集成，免密)
+# TCL 空调插座改造固件（Gree 红外版）v2
+# 硬件已按原作者方案改造：外置红外编解码 IC 已拆除，
+#   GPIO26=红外LED驱动线(飞线,直发38kHz)，GPIO27=红外接收输出线(飞线)
+# 功能：gree climate 空调控制 / 语音模块(离线识别,UART2) /
+#       RGB 状态灯 / HLW8012 功率计量 / web / api(HA) / OTA
 # WiFi 凭据不进仓库：CI 编译时由 GitHub Actions 从 Secrets 生成 secrets.yaml
 #=============================================================
 
 esphome:
   name: gree-ir
   name_add_mac_suffix: yes   # 多台设备自动区分名称，无需逐台编译
+  on_boot:                   # 复位语音模块（原厂时序：高30ms→低，逆向报告 FUN_400d6e94）
+    priority: -100
+    then:
+      - switch.turn_on: voice_reset
+      - delay: 30ms
+      - switch.turn_off: voice_reset
 
 esp32:
   board: esp32doit-devkit-v1
@@ -54,6 +60,93 @@ time:
     id: ha_time
     timezone: Asia/Shanghai
 
+#---------------- 语音模块（UART2，离线识别） ----------------
+# 唤醒词+命令识别全部在语音芯片本地完成，ESP32 只收结果帧
+# 帧: 0x4C 0x00 CMD 0x00 [DATA] SUM 0x5A（帧尾 0x5A 分帧）
+# GPIO25 为复位脚（on_boot 中已按原厂时序脉冲）
+uart:
+  - id: voice_uart
+    rx_pin: GPIO16           # 原厂: UART2 RX ← 语音模块 TX
+    tx_pin: GPIO17           # 原厂: UART2 TX → 语音模块 RX
+    baud_rate: 115200
+    data_bits: 8
+    stop_bits: 1
+    debug:
+      direction: RX
+      dummy_receiver: true
+      after:
+        delimiter: "\x5A"
+      sequence:
+        - lambda: |-
+            // 与原作者实测命令表一致（sound.yaml）
+            if (bytes.size() >= 6 && bytes[0] == 0x4C && bytes[bytes.size()-1] == 0x5A) {
+              if (bytes[1]==0x00 && bytes[2]==0x00 && bytes[3]==0x00 && bytes[4]==0x4C) {
+                id(sound_command).publish_state("wake_up");
+              }
+              else if (bytes[1]==0x00 && bytes[2]==0x01 && bytes[3]==0x00 && bytes[4]==0x4D) {
+                id(sound_command).publish_state("ac_on");
+              }
+              else if (bytes[1]==0x00 && bytes[2]==0x02 && bytes[3]==0x00 && bytes[4]==0x4E) {
+                id(sound_command).publish_state("ac_off");
+              }
+              else if (bytes[1]==0x00 && bytes[2]==0x04 && bytes[3]==0x00 && bytes[4]==0x50) {
+                id(sound_command).publish_state("cool_mode");
+              }
+              else if (bytes[1]==0x00 && bytes[2]==0x03 && bytes[3]==0x00 && bytes[4]==0x4F) {
+                id(sound_command).publish_state("heat_mode");
+              }
+              else if (bytes[1]==0x00 && bytes[2]==0x05 && bytes[3]==0x00 && bytes[4]==0x51) {
+                id(sound_command).publish_state("fan_speed_up");
+              }
+              else if (bytes[1]==0x00 && bytes[2]==0x06 && bytes[3]==0x00 && bytes[4]==0x52) {
+                id(sound_command).publish_state("fan_speed_down");
+              }
+              else if (bytes[1]==0x00 && bytes[2]==0x08 && bytes[3]==0x00 && bytes[4]==0x54) {
+                id(sound_command).publish_state("swing_on");
+              }
+              else if (bytes[1]==0x00 && bytes[2]==0x09 && bytes[3]==0x00 && bytes[4]==0x55) {
+                id(sound_command).publish_state("swing_off");
+              }
+              else if (bytes[1]==0x00 && bytes[2]==0x0A && bytes[3]==0x00 && bytes[4]==0x56) {
+                id(sound_command).publish_state("sleep_mode");
+              }
+              else if (bytes[1]==0x00 && bytes[2]==0x0B && bytes[3]==0x01 && bytes.size() >= 7) {
+                // 温度命令：bytes[4] 为温度十六进制值
+                char buf[24];
+                snprintf(buf, sizeof(buf), "temperature_%d", bytes[4]);
+                id(sound_command).publish_state(std::string(buf));
+              }
+              else if (bytes[1]==0x00 && bytes[2]==0x12 && bytes[3]==0x00 && bytes[4]==0x5E) {
+                id(sound_command).publish_state("temperature_up");
+              }
+              else if (bytes[1]==0x00 && bytes[2]==0x13 && bytes[3]==0x00 && bytes[4]==0x5F) {
+                id(sound_command).publish_state("temperature_down");
+              }
+              else if (bytes[1]==0x00 && bytes[2]==0x14 && bytes[3]==0x00 && bytes[4]==0x60) {
+                id(sound_command).publish_state("volume_up");
+              }
+              else if (bytes[1]==0x00 && bytes[2]==0x15 && bytes[3]==0x00 && bytes[4]==0x61) {
+                id(sound_command).publish_state("volume_down");
+              }
+              else if (bytes[1]==0x00 && bytes[2]==0x0C && bytes[3]==0x00 && bytes[4]==0x58) {
+                id(sound_command).publish_state("match_remote");
+              }
+              else if (bytes[1]==0x00 && bytes[2]==0x10 && bytes[3]==0x00 && bytes[4]==0x5C) {
+                id(sound_command).publish_state("sound_on");
+              }
+              else if (bytes[1]==0x00 && bytes[2]==0x11 && bytes[3]==0x00 && bytes[4]==0x5D) {
+                id(sound_command).publish_state("sound_off");
+              }
+              id(sound_command).publish_state("none");
+            }
+
+switch:
+  - platform: gpio           # 语音模块复位脚（内部使用，开机脉冲一次）
+    pin: GPIO25
+    id: voice_reset
+    internal: true
+    restore_mode: ALWAYS_OFF
+
 #---------------- 红外收发 ----------------
 # TX=GPIO26(38kHz 反相)，RX=GPIO27(反相+上拉)，接线同原作者
 remote_transmitter:
@@ -91,7 +184,7 @@ substitutions:
   voltage_divider: "2101.0905511811025"
   current_resistor: "0.001"
   current_multiply: "1.0"
-  version_date: '20261207'
+  version_date: '20261209'
   config_version: 'gree-ir_${version_date}'
 
 sensor:
@@ -125,15 +218,6 @@ sensor:
       name: "Energy"
     update_interval: 10s
 
-  - platform: internal_temperature
-    id: cpu_temprature
-    name: cpu_temprature
-    unit_of_measurement: °C
-    device_class: temperature
-    filters:
-      - median:
-          window_size: 3
-          send_every: 3
   - platform: wifi_signal
     name: "RSSI"
     update_interval: 60s
@@ -172,6 +256,12 @@ text_sensor:
     update_interval: 1h
     lambda: |-
       return {"${config_version}"};
+  - platform: template       # 语音命令（HA 自动化监听此实体驱动空调）
+    name: "sound_command"
+    id: "sound_command"
+    lambda: |-
+      return {"none"};
+    update_interval: 1h
   - platform: wifi_info
     ip_address:
       name: 'IP'
@@ -243,11 +333,52 @@ light:
               transition_length: 1000ms
               duration: 1000ms
 
+text:
+  - platform: template       # raw 红外码粘贴处（从日志 Raw: 输出复制，逗号分隔带符号）
+    name: "IR Raw Code 1"    # 单个text实体上限255字符，整帧超长时拆两段
+    id: ir_raw_text1
+    optimistic: true
+    mode: text
+    max_length: 255
+  - platform: template
+    name: "IR Raw Code 2"
+    id: ir_raw_text2
+    optimistic: true
+    mode: text
+    max_length: 255
+
 button:
   - platform: restart
     name: "Restart"
   - platform: factory_reset
     name: "Reset"
+  - platform: template       # 载波测试：发1秒38kHz脉冲，手机摄像头可见红光
+    name: "IR Carrier Test"
+    on_press:
+      - remote_transmitter.transmit_raw:
+          carrier_frequency: 38kHz
+          code: [1000, -1000]
+          repeat: 500
+  - platform: template       # 发送粘贴的 raw 码（万能兜底，匹配任何空调）
+    name: "IR Send Raw"
+    on_press:
+      - remote_transmitter.transmit_raw:
+          carrier_frequency: 38kHz
+          code: !lambda |-
+            std::vector<long int> v;
+            std::string s = id(ir_raw_text1).state + id(ir_raw_text2).state;
+            if (!s.empty()) {
+              s.erase(std::remove_if(s.begin(), s.end(), [](unsigned char c) {
+                return c == ' ' || c == '+' || c == '\t' || c == '\r' || c == '\n';
+              }), s.end());
+              char *tok = strtok(&s[0], ",");
+              while (tok != NULL) {
+                v.push_back(atol(tok));
+                tok = strtok(NULL, ",");
+              }
+            }
+            if (v.empty()) ESP_LOGW("ir_raw", "IR Raw Code 为空，先在网页/HA里粘贴raw码");
+            return v;
 
 interval:
   - interval: 5000ms

@@ -1,0 +1,109 @@
+# 语音命令 → gree_ac 空调自动化（替换原作者发 MQTT/smartac 的 blueprint）
+# 导入方法：HA → 设置 → 自动化与场景 → 右下角"创建自动化" → 更多 → 用 YAML 编辑，
+#          粘贴本文件全部内容保存即可（假设语音实体为 text_sensor.gree_ir_sound_command）
+# 前提：gree-ir 设备已接入 HA（ESPHome 集成），空调实体为 climate.gree_ac
+#
+# 工作原理：设备端 sound_command 文本传感器先发布命令词、再立即发布 none，
+#          本自动化在状态变为命令词时触发（trigger to: 过滤），执行对应空调服务。
+# 命令词与设备端 gree-ir/main.yaml 中解析表一一对应，改设备端记得同步这里。
+
+automation:
+  - alias: "gree-ir 语音控制空调"
+    id: gree_ir_voice_ac
+    mode: single
+    trigger:
+      - platform: state
+        entity_id: text_sensor.gree_ir_sound_command
+    condition:
+      # 只处理有效命令（设备端先发命令词、再发 none，会触发两次，none 在这里被过滤）
+      - condition: template
+        value_template: >-
+          {{ trigger is defined and trigger.to_state is defined and
+             trigger.to_state.state not in ['none', 'unavailable', 'unknown', 'wake_up'] }}
+    action:
+      - choose:
+          # 开 / 关
+          - conditions: "{{ trigger.to_state.state == 'ac_on' }}"
+            sequence:
+              - service: climate.turn_on
+                target: { entity_id: climate.gree_ac }
+          - conditions: "{{ trigger.to_state.state == 'ac_off' }}"
+            sequence:
+              - service: climate.turn_off
+                target: { entity_id: climate.gree_ac }
+          # 模式
+          - conditions: "{{ trigger.to_state.state == 'cool_mode' }}"
+            sequence:
+              - service: climate.set_hvac_mode
+                target: { entity_id: climate.gree_ac }
+                data: { hvac_mode: "cool" }
+          - conditions: "{{ trigger.to_state.state == 'heat_mode' }}"
+            sequence:
+              - service: climate.set_hvac_mode
+                target: { entity_id: climate.gree_ac }
+                data: { hvac_mode: "heat" }
+          - conditions: "{{ trigger.to_state.state == 'sleep_mode' }}"
+            sequence:
+              - service: climate.set_preset_mode
+                target: { entity_id: climate.gree_ac }
+                data: { preset_mode: "sleep" }
+          # 扫风
+          - conditions: "{{ trigger.to_state.state == 'swing_on' }}"
+            sequence:
+              - service: climate.set_swing_mode
+                target: { entity_id: climate.gree_ac }
+                data: { swing_mode: "vertical" }
+          - conditions: "{{ trigger.to_state.state == 'swing_off' }}"
+            sequence:
+              - service: climate.set_swing_mode
+                target: { entity_id: climate.gree_ac }
+                data: { swing_mode: "off" }
+          # 风速 +/-（low→medium→high→auto 循环）
+          - conditions: "{{ trigger.to_state.state == 'fan_speed_up' }}"
+            sequence:
+              - service: climate.set_fan_mode
+                target: { entity_id: climate.gree_ac }
+                data:
+                  fan_mode: >-
+                    {% set m = state_attr('climate.gree_ac', 'fan_mode') %}
+                    {% if m == 'off' %}low
+                    {% elif m == 'low' %}medium
+                    {% elif m == 'medium' %}high
+                    {% else %}auto
+                    {% endif %}
+          - conditions: "{{ trigger.to_state.state == 'fan_speed_down' }}"
+            sequence:
+              - service: climate.set_fan_mode
+                target: { entity_id: climate.gree_ac }
+                data:
+                  fan_mode: >-
+                    {% set m = state_attr('climate.gree_ac', 'fan_mode') %}
+                    {% if m == 'auto' %}high
+                    {% elif m == 'high' %}medium
+                    {% elif m == 'medium' %}low
+                    {% else %}off
+                    {% endif %}
+          # 温度 ±1（16-30 范围内）
+          - conditions: "{{ trigger.to_state.state == 'temperature_up' }}"
+            sequence:
+              - service: climate.set_temperature
+                target: { entity_id: climate.gree_ac }
+                data:
+                  temperature: >-
+                    {{ [(state_attr('climate.gree_ac', 'temperature') | int(26)) + 1, 30] | min }}
+          - conditions: "{{ trigger.to_state.state == 'temperature_down' }}"
+            sequence:
+              - service: climate.set_temperature
+                target: { entity_id: climate.gree_ac }
+                data:
+                  temperature: >-
+                    {{ [(state_attr('climate.gree_ac', 'temperature') | int(26)) - 1, 16] | max }}
+          # 温度直接设定（temperature_16 ~ temperature_30）
+          - conditions: >-
+              {{ trigger.to_state.state is match('temperature_[0-9]+$') }}
+            sequence:
+              - service: climate.set_temperature
+                target: { entity_id: climate.gree_ac }
+                data:
+                  temperature: >-
+                    {{ trigger.to_state.state.split('_')[1] | int(26) }}
